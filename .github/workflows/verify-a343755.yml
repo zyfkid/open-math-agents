@@ -1,0 +1,66 @@
+name: Verify A343755 with the upstream Lean checker
+on:
+  push:
+    branches: [verify-a343755]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the upstream checker
+        uses: actions/checkout@v4
+        with:
+          repository: lefttosolve2/open-math-agents
+          ref: d3fc8a71f2649d6d0804106a27998f433c38a769
+          path: checker
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            data
+      - name: Check out the files submitted in upstream PR 172738
+        uses: actions/checkout@v4
+        with:
+          ref: fbc18b8184a15d070ce8768539a04b412ce52f2e
+          path: submission
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /statements/oeis-a343755.lean
+            /proofs/oeis-a343755.lean
+      - name: Verify the two source files and prepare the pinned Lean project
+        run: |
+          set -euo pipefail
+          cd submission
+          sha256sum --check <<'HASHES'
+          629daa88dbef2323b87535c806c5ac3f73b45e9dd959a68ce66fae7205f00716  statements/oeis-a343755.lean
+          6c69370880204a8601dcd0352c92c82b6841c6178c65b2bd3db7e39cf12c154d  proofs/oeis-a343755.lean
+          HASHES
+          cp --parents statements/oeis-a343755.lean proofs/oeis-a343755.lean ../checker/
+          cd ../checker
+          pin=$(jq -r .meta.upstreamCommit data/catalog.json)
+          git init -q "$RUNNER_TEMP/formal-conjectures"
+          git -C "$RUNNER_TEMP/formal-conjectures" fetch --quiet --depth 1 https://github.com/google-deepmind/formal-conjectures "$pin"
+          git -C "$RUNNER_TEMP/formal-conjectures" checkout --quiet FETCH_HEAD
+          curl --fail --silent --show-error --location --retry 3 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "OMA_FC=$RUNNER_TEMP/formal-conjectures" >> "$GITHUB_ENV"
+      - name: Restore the Mathlib cache
+        run: |
+          cd "$OMA_FC"
+          lake exe cache get
+      - name: Compile the submitted proof and audit its axioms
+        working-directory: checker
+        run: |
+          tools/check.sh proofs/oeis-a343755.lean "$RUNNER_TEMP/verdict.json"
+          cat "$RUNNER_TEMP/verdict.json"
+          jq -e '.verdict == "accepted" and .type == "proof" and .theorem == "OMA.solution"' "$RUNNER_TEMP/verdict.json"
+      - name: Publish the Lean verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a343755-proof-verdict
+          path: ${{ runner.temp }}/verdict.json
+          if-no-files-found: ignore
